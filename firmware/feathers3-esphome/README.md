@@ -18,10 +18,12 @@ The target has 16 MB flash and 8 MB **quad SPI PSRAM**, as specified by its
 | microSD detect switch | Card insertion indication |
 | ESPHome diagnostics | Wi-Fi signal, uptime, API connection, local time and restart button |
 
-This is an always-awake Home Assistant node. Deep sleep and SD filesystem/CSV
-logging from CircuitPython are not implemented. The SD slot is not a sensor;
-only its insertion switch is monitored. FeatherS3 onboard ambient-light and
-battery-monitor circuits are separate from the wing circuits used here.
+On battery, the node wakes, powers the wing, collects a fresh sample and attempts
+to report it to Home Assistant. If reporting times out, it appends the sample to
+the SD card before switching off the wing and entering deep sleep. USB power
+keeps it awake by default for live readings, commissioning and OTA updates.
+FeatherS3 onboard ambient-light and battery-monitor circuits are separate from
+the wing circuits used here.
 
 ## GPIO mapping
 
@@ -38,10 +40,12 @@ uses a different bus; the wing uses the header I2C bus.
 | Batt_Meas | A1 | 18 |
 | VUSB_Meas | A0 | 17 |
 | SD_CD | D18 / A4 | 6 |
-| SD_CS (unused) | D19 / A5 | 5 |
-| SD_CLK / SD_DIn / SD_DOut (unused) | SCK / MOSI / MISO | 36 / 35 / 37 |
+| SD_CS | D19 / A5 | 5 |
+| SD_CLK / SD_DIn / SD_DOut | SCK / MOSI / MISO | 36 / 35 / 37 |
 
-The internal wing-power switch initializes before the I2C bus. A blocking 10 ms
+The [cycle controller](components/baldsense_cycle/baldsense_cycle.cpp) owns GPIO11
+(active-high wing enable) and GPIO14 (battery-divider enable). It releases sleep
+holds and enables the wing before the I2C bus initializes. A blocking 10 ms
 startup settling delay completes before bus scanning or sensor setup. The battery
 enable drives the NPN/PNP divider switch high, waits 10 ms, samples, then drives
 low to turn it off. Both 10k/10k dividers multiply calibrated ADC volts by 2.
@@ -95,14 +99,79 @@ These images contain dummy credentials and are not deployable. `Upload` refuses
    .\build.ps1 -Action Logs -Device COM7
    ```
 
-4. Add the discovered ESPHome device in Home Assistant and enter the API key.
-   If discovery is unavailable, add the node by IP address.
+4. Add the discovered ESPHome device in Home Assistant and enter the value of
+   `api_encryption_key` from your local secrets file, without the YAML quotes.
+   For a stale discovery entry, close that dialog and use **Settings → Devices &
+   services → Add integration → ESPHome** to enter the current IP and port `6053`.
+   The discovered-device encryption dialog itself does not have an IP field.
 5. Later updates can use `-Action Upload -Device 192.168.1.123` over Wi-Fi.
 
 Serial logging uses the ESP32-S3 USB Serial/JTAG interface. The COM port can
 change after flashing. USB factory and OTA binaries are generated beneath
 `C:\Users\balde\tmp\baldsense-esphome\build\baldsense-feathers3\.pioenvs\baldsense-feathers3`.
 Use the wrapper to select the correct image automatically.
+
+## Battery cycle, USB operation and SD fallback
+
+Timing and USB behavior are substitutions at the top of [baldsense.yaml](baldsense.yaml):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `sleep_interval` | `10min` | Sleep duration after each completed battery cycle; awake time is additional |
+| `ha_timeout` | `60s` | Reporting deadline measured from the start of the sample cycle |
+| `sample_timeout` | `10s` | Maximum wait for fresh sensor updates; failed channels become blank CSV fields |
+| `stay_awake_on_usb` | `"true"` | Stay awake when the wing USB divider detects power |
+| `sensor_interval` | `60s` | Cycle interval while USB keeps the node awake |
+
+Each cycle explicitly requests sensor measurements, including a switched battery
+measurement. Slow or unavailable sensors cannot prevent the reporting deadline
+from expiring. The frozen sample is republished after a client identifying itself
+as `Home Assistant` connects and an API state subscription exists. It then allows
+a three-second delivery window. A disconnect during that window retries within
+the same deadline; without a completed window, it uses SD fallback. A standalone
+log viewer or an ordinary `aioesphomeapi` client does not count as Home Assistant.
+
+This is **best-effort native API delivery**, not an acknowledgement that Home
+Assistant's recorder has persisted every sample. Client names are identification,
+not authentication (the encrypted API still authenticates the connection). The
+pinned ESPHome API exposes subscription presence globally rather than per client.
+The grace period plus ESPHome's orderly API teardown permits queued data to drain,
+but does not provide end-to-end database acknowledgement.
+
+When reporting times out, the controller makes one SD mount/append attempt using
+the header SPI pins on SPI2 at 4 MHz. Use an already formatted FAT32 card. It
+appends to `/fallback.csv` on the card, adding a header only for an empty file.
+The row contains schema version, node name, UTC Unix timestamp, time-valid flag,
+uptime in milliseconds, `ha_timeout` reason, temperature/humidity, RTC temperature,
+raw light/proximity percentages, derived illuminance/color temperature, voltages
+and Wi-Fi RSSI. Invalid/unreceived readings are empty, never copied from a prior
+cycle. An invalid RTC produces an empty timestamp and `time_valid=0`; uptime is
+not a replacement wall-clock timestamp. Allow a network time sync before relying
+on offline timestamps, and provide RTC backup power.
+
+The SD writer flushes, syncs, closes and unmounts before wing power is removed.
+It never formats a card or overwrites existing rows. It refuses a file with an
+incompatible header or a partial final row; preserve/repair that file on a computer
+before further logging. A missing, full or faulty card logs an explicit failure
+and the battery node still sleeps. SD operations use a one-second command timeout;
+mount/write/unmount time and up to five seconds of API shutdown are additional to
+`ha_timeout`. Sudden power loss or card removal during a write can still damage a
+FAT filesystem. Historical rows remain on the card for manual retrieval; they are
+not replayed into Home Assistant or deleted automatically.
+
+After component teardown, the controller floats the I2C/SPI/card-detect pins,
+drives GPIO14 and GPIO11 low and holds these states during deep sleep. The next
+boot releases those holds and reapplies the wing startup delay. Measure actual
+sleep current and the switched rail on hardware; compilation cannot establish
+leakage or power isolation. The RTC must retain backup power while the wing is off.
+
+USB presence uses 4.0/3.5 V hysteresis and is checked about once per second. USB
+mode continues periodic reports and SD fallback without powering the wing down.
+Removing USB starts a fresh cycle before sleeping. Inserting USB while already
+asleep is **not** a configured wake source: wait for the timer or press RESET.
+Set `stay_awake_on_usb: "false"` to test sleep with a USB power supply. An OTA
+transfer already in progress pauses the cycle; use USB awake mode for reliable
+updates. Serial monitor attachment is not required for any of these behaviors.
 
 ## Measurement and clock details
 
@@ -138,10 +207,12 @@ Wi-Fi or Home Assistant is unavailable.
 
 ## Validation and bench checks
 
-Validated on 2026-11-29 with ESPHome 2026.6.5 and ESP-IDF 5.5.4: configuration
-validation, the full ESP32-S3 build and both native test suites passed. The final
-build used 50,608 bytes of internal RAM and 857,647 bytes of application flash.
-Test binaries contain dummy credentials; rebuild with real secrets before use.
+Battery-cycle and SD additions passed ESPHome configuration validation, a full
+ESP32-S3 build and all three native test suites on 2026-11-29, using ESPHome
+2026.6.5 and ESP-IDF 5.5.4. The build used 51,028 bytes of internal RAM and 933,275
+bytes of application flash. It was not flashed as part of this change; hardware
+checks below remain outstanding. Test binaries contain dummy credentials; rebuild
+with real secrets before use.
 
 To rerun the native [math tests](tests/test_math.cpp) and RTC driver tests, use a
 Visual Studio Developer PowerShell from this directory (all outputs go outside Dropbox):
@@ -153,6 +224,8 @@ cl /nologo /EHsc /std:c++17 /W4 tests/test_math.cpp "/Fo$testDir/test_math.obj" 
 if ($LASTEXITCODE -eq 0) { & "$testDir/test_math.exe" }
 cl /nologo /EHsc /std:c++17 /W4 /Itests/stubs tests/test_rtc.cpp "/Fo$testDir/test_rtc.obj" "/Fe$testDir/test_rtc.exe"
 if ($LASTEXITCODE -eq 0) { & "$testDir/test_rtc.exe" }
+cl /nologo /EHsc /std:c++17 /W4 /D_CRT_SECURE_NO_WARNINGS tests/test_cycle.cpp "/Fo$testDir/test_cycle.obj" "/Fe$testDir/test_cycle.exe"
+if ($LASTEXITCODE -eq 0) { & "$testDir/test_cycle.exe" }
 ```
 
 Tests cover leap days, century handling, invalid BCD, 12 AM/PM, UTC calendar
@@ -161,6 +234,9 @@ The [RTC driver tests](tests/test_rtc.cpp) compile the actual driver against
 small fake ESPHome/I2C interfaces to check oscillator-stop rejection, register
 write boundaries, alarm preservation, invalid time and bus-error recovery.
 Compilation does not establish electrical accuracy or on-device operation.
+The cycle tests cover reporting deadlines, reconnects, millis rollover, client-name
+filtering, missing values, CSV quoting, repeated appends, header mismatch and a
+previous incomplete row.
 After flashing:
 
 - Confirm 8 MB of quad PSRAM and I2C devices `0x39`, `0x44` and `0x68`, with no component errors.
@@ -171,5 +247,15 @@ After flashing:
 - Observe network-time synchronization, then power-cycle without network access
   while keeping the RTC backup supply connected. Confirm correct local time.
 - Verify Home Assistant entities, USB logs and a subsequent OTA update.
+- On battery, verify a report followed by GPIO11 LOW, low switched-wing voltage,
+  reduced current, timer wake and successful sensor reinitialization.
+- With HA stopped (and separately with Wi-Fi unavailable), verify a CSV row after
+  timeout, correct RTC timestamp and subsequent sleep. A connected log viewer
+  alone must not suppress fallback.
+- Repeat without a card, with a full/unmountable card and with an invalid RTC;
+  verify an explicit logging failure or `time_valid=0`, and no endless awake loop.
+- Verify USB keeps the node awake, removing USB starts a fresh battery cycle,
+  and a subsequent USB-powered OTA update works.
 
-No hardware has been flashed or bench-tested as part of source development.
+Battery-cycle, SD fallback and power isolation need bench validation before
+unattended battery operation.

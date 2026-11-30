@@ -4,6 +4,10 @@ substitutions:
   timezone: America/Chicago
   sensor_interval: 60s
   light_interval: 5s
+  sleep_interval: 10min
+  ha_timeout: 60s
+  sample_timeout: 10s
+  stay_awake_on_usb: "true"
 
 esphome:
   name: ${name}
@@ -11,20 +15,17 @@ esphome:
   min_version: 2026.6.5
   includes:
     - color_math.h
-  on_boot:
-    # Power switch initializes at 1100, then settle BEFORE the I2C bus at 1000.
-    - priority: 1050
-      then:
-        - lambda: delay(10);
-    - priority: -100
-      then:
-        - script.execute: measure_battery
 
 esp32:
   board: um_feathers3
   flash_size: 16MB
   framework:
     type: esp-idf
+
+deep_sleep:
+  id: battery_sleep
+  # The cycle controller enters sleep after reporting or SD fallback.
+  sleep_duration: ${sleep_interval}
 
 psram:
   # Original FeatherS3 uses QSPI PSRAM (not the octal mode of many S3 boards).
@@ -43,6 +44,12 @@ api:
 ota:
   - platform: esphome
     password: !secret ota_password
+    on_begin:
+      - lambda: id(report_cycle).set_ota_active(true);
+    on_error:
+      - lambda: id(report_cycle).set_ota_active(false);
+    on_abort:
+      - lambda: id(report_cycle).set_ota_active(false);
 
 wifi:
   ssid: !secret wifi_ssid
@@ -53,7 +60,39 @@ external_components:
   - source:
       type: local
       path: components
-    components: [baldsense_ds3231]
+    components: [baldsense_ds3231, baldsense_cycle]
+
+baldsense_cycle:
+  id: report_cycle
+  sleep_id: battery_sleep
+  clock_id: wing_rtc
+  # Owns startup sequencing and holds both enables LOW during deep sleep.
+  wing_power_pin: GPIO11
+  battery_enable_pin: GPIO14
+  card_detect_id: sd_inserted
+  usb_voltage_id: usb_voltage
+  usb_adc_id: usb_voltage
+  battery_adc_id: battery_voltage
+  awake_timeout: ${ha_timeout}
+  sample_timeout: ${sample_timeout}
+  report_grace: 3s
+  stay_awake_on_usb: ${stay_awake_on_usb}
+  usb_interval: ${sensor_interval}
+  pollers: [environment_sensor, wing_light, wing_rtc, usb_voltage, wifi_rssi]
+  readings:
+    - {sensor_id: air_temperature, column: temperature_c}
+    - {sensor_id: relative_humidity, column: humidity_pct}
+    - {sensor_id: rtc_temperature, column: rtc_temperature_c}
+    - {sensor_id: light_clear, column: clear_pct}
+    - {sensor_id: light_red, column: red_pct}
+    - {sensor_id: light_green, column: green_pct}
+    - {sensor_id: light_blue, column: blue_pct}
+    - {sensor_id: proximity, column: proximity_pct}
+    - {sensor_id: estimated_illuminance, column: estimated_lux}
+    - {sensor_id: color_temperature, column: color_temperature_k}
+    - {sensor_id: battery_voltage, column: battery_v}
+    - {sensor_id: usb_voltage, column: usb_v}
+    - {sensor_id: wifi_rssi, column: wifi_dbm}
 
 i2c:
   id: wing_i2c
@@ -61,33 +100,6 @@ i2c:
   scl: GPIO9
   frequency: 100kHz
   scan: true
-
-switch:
-  - platform: gpio
-    id: wing_power
-    internal: true
-    pin: GPIO11
-    restore_mode: ALWAYS_ON
-    setup_priority: 1100
-  - platform: gpio
-    id: battery_divider
-    internal: true
-    pin: GPIO14
-    restore_mode: ALWAYS_OFF
-
-script:
-  - id: measure_battery
-    mode: single
-    then:
-      - switch.turn_on: battery_divider
-      - delay: 10ms
-      - component.update: battery_voltage
-      - switch.turn_off: battery_divider
-
-interval:
-  - interval: ${sensor_interval}
-    then:
-      - script.execute: measure_battery
 
 apds9960:
   id: wing_light
@@ -106,6 +118,7 @@ time:
     timezone: ${timezone}
     update_interval: ${sensor_interval}
     temperature:
+      id: rtc_temperature
       name: RTC Temperature
       entity_category: diagnostic
   - platform: sntp
@@ -117,12 +130,15 @@ time:
 
 sensor:
   - platform: sht3xd
+    id: environment_sensor
     i2c_id: wing_i2c
     address: 0x44
     heater_enabled: false
     temperature:
+      id: air_temperature
       name: Temperature
     humidity:
+      id: relative_humidity
       name: Humidity
     update_interval: ${sensor_interval}
 
@@ -154,6 +170,7 @@ sensor:
             id(color_temperature).publish_state(reading.kelvin);
   - platform: apds9960
     type: proximity
+    id: proximity
     name: Proximity
   - platform: template
     id: estimated_illuminance
@@ -191,6 +208,7 @@ sensor:
       - multiply: 2.0
     update_interval: ${sensor_interval}
   - platform: wifi_signal
+    id: wifi_rssi
     name: WiFi Signal
     update_interval: ${sensor_interval}
   - platform: uptime
@@ -206,6 +224,7 @@ binary_sensor:
       upper: 4.0
       lower: 3.5
   - platform: gpio
+    id: sd_inserted
     name: SD Card Inserted
     entity_category: diagnostic
     pin:
