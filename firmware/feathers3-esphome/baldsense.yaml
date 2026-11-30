@@ -1,0 +1,251 @@
+substitutions:
+  name: baldsense-feathers3
+  friendly_name: BaldSense
+  timezone: America/Chicago
+  sensor_interval: 60s
+  light_interval: 5s
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  min_version: 2026.6.5
+  includes:
+    - color_math.h
+  on_boot:
+    # Power switch initializes at 1100, then settle BEFORE the I2C bus at 1000.
+    - priority: 1050
+      then:
+        - lambda: delay(10);
+    - priority: -100
+      then:
+        - script.execute: measure_battery
+
+esp32:
+  board: um_feathers3
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+
+psram:
+  # Original FeatherS3 uses QSPI PSRAM (not the octal mode of many S3 boards).
+  mode: quad
+  speed: 80MHz
+  ignore_not_found: false
+
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [baldsense_ds3231]
+
+i2c:
+  id: wing_i2c
+  sda: GPIO8
+  scl: GPIO9
+  frequency: 100kHz
+  scan: true
+
+switch:
+  - platform: gpio
+    id: wing_power
+    internal: true
+    pin: GPIO11
+    restore_mode: ALWAYS_ON
+    setup_priority: 1100
+  - platform: gpio
+    id: battery_divider
+    internal: true
+    pin: GPIO14
+    restore_mode: ALWAYS_OFF
+
+script:
+  - id: measure_battery
+    mode: single
+    then:
+      - switch.turn_on: battery_divider
+      - delay: 10ms
+      - component.update: battery_voltage
+      - switch.turn_off: battery_divider
+
+interval:
+  - interval: ${sensor_interval}
+    then:
+      - script.execute: measure_battery
+
+apds9960:
+  id: wing_light
+  i2c_id: wing_i2c
+  address: 0x39
+  update_interval: ${light_interval}
+  ambient_light_gain: 4x
+  proximity_gain: 4x
+  led_drive: 100mA
+
+time:
+  - platform: baldsense_ds3231
+    id: wing_rtc
+    i2c_id: wing_i2c
+    address: 0x68
+    timezone: ${timezone}
+    update_interval: ${sensor_interval}
+    temperature:
+      name: RTC Temperature
+      entity_category: diagnostic
+  - platform: sntp
+    id: network_time
+    timezone: ${timezone}
+    on_time_sync:
+      then:
+        - lambda: id(wing_rtc).write_time();
+
+sensor:
+  - platform: sht3xd
+    i2c_id: wing_i2c
+    address: 0x44
+    heater_enabled: false
+    temperature:
+      name: Temperature
+    humidity:
+      name: Humidity
+    update_interval: ${sensor_interval}
+
+  # ESPHome publishes APDS channels as percent of the 16-bit ADC range.
+  - platform: apds9960
+    type: clear
+    id: light_clear
+    name: Clear Light
+  - platform: apds9960
+    type: red
+    id: light_red
+    name: Red Light
+  - platform: apds9960
+    type: green
+    id: light_green
+    name: Green Light
+  - platform: apds9960
+    type: blue
+    id: light_blue
+    name: Blue Light
+    # Blue is published last: all four channels belong to the same I2C read.
+    on_value:
+      then:
+        - lambda: |-
+            const auto reading = baldsense::color_reading(
+                id(light_red).state, id(light_green).state, x,
+                id(light_clear).state);
+            id(estimated_illuminance).publish_state(reading.lux);
+            id(color_temperature).publish_state(reading.kelvin);
+  - platform: apds9960
+    type: proximity
+    name: Proximity
+  - platform: template
+    id: estimated_illuminance
+    name: Estimated Illuminance
+    unit_of_measurement: lx
+    device_class: illuminance
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: never
+  - platform: template
+    id: color_temperature
+    name: Color Temperature
+    unit_of_measurement: K
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+
+  # Both wing dividers use 10k / 10k. ADC returns calibrated volts.
+  - platform: adc
+    id: battery_voltage
+    pin: GPIO18
+    name: Battery Voltage
+    attenuation: 12db
+    samples: 16
+    filters:
+      - multiply: 2.0
+    update_interval: never
+  - platform: adc
+    id: usb_voltage
+    pin: GPIO17
+    name: USB Voltage
+    attenuation: 12db
+    samples: 16
+    filters:
+      - multiply: 2.0
+    update_interval: ${sensor_interval}
+  - platform: wifi_signal
+    name: WiFi Signal
+    update_interval: ${sensor_interval}
+  - platform: uptime
+    name: Uptime
+
+binary_sensor:
+  - platform: status
+    name: API Connected
+  - platform: analog_threshold
+    name: USB Power Present
+    sensor_id: usb_voltage
+    threshold:
+      upper: 4.0
+      lower: 3.5
+  - platform: gpio
+    name: SD Card Inserted
+    entity_category: diagnostic
+    pin:
+      number: GPIO6
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 50ms
+  - platform: apds9960
+    direction: up
+    name: Gesture Up
+    # APDS emits true/false back-to-back; hold longer than API's 100ms batch.
+    filters:
+      - delayed_off: 250ms
+  - platform: apds9960
+    direction: down
+    name: Gesture Down
+    filters:
+      - delayed_off: 250ms
+  - platform: apds9960
+    direction: left
+    name: Gesture Left
+    filters:
+      - delayed_off: 250ms
+  - platform: apds9960
+    direction: right
+    name: Gesture Right
+    filters:
+      - delayed_off: 250ms
+
+text_sensor:
+  - platform: template
+    name: Local Time
+    entity_category: diagnostic
+    update_interval: ${sensor_interval}
+    lambda: |-
+      auto now = id(wing_rtc).now();
+      if (!now.is_valid()) return {"Time not synchronized"};
+      return now.strftime("%Y-%m-%d %H:%M:%S %Z");
+
+button:
+  - platform: restart
+    name: Restart

@@ -1,5 +1,6 @@
-Only [feathers3-cp](feathers3-cp/) is up-to-date.
+Current FeatherS3 firmware options for the BaldSense v3 wing:
 
-It is basic logging code written in CircuitPython that works on a FeatherS3.
+- [ESPHome](feathers3-esphome/): Home Assistant integration for all wing sensors except the microphone, with builds kept outside Dropbox.
+- [CircuitPython](feathers3-cp/): Adafruit IO publishing and SD card logging.
 
 The `32u4` and `m0` code targeted rev2.
