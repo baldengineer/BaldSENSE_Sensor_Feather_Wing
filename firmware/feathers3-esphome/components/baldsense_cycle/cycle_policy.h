@@ -10,6 +10,12 @@ inline bool is_home_assistant(const char *name) {
 // Unsigned subtraction deliberately handles millis() rollover.
 inline bool elapsed(uint32_t now, uint32_t since, uint32_t duration) { return now - since >= duration; }
 
+template<typename Readings> void republish_snapshot(const Readings &readings) {
+  // add_on_state_callback captured filtered values. publish_state() would run
+  // the filters again, doubling both divider voltages on every HA report.
+  for (const auto &r : readings) r.sensor->internal_send_state_to_frontend(r.value);
+}
+
 enum class ReportDecision { WAIT, PUBLISH, DELIVERED, FALLBACK };
 class ReportWindow {
  public:

@@ -29,7 +29,7 @@ CONFIG_SCHEMA = cv.All(cv.Schema({
     cv.Optional("sample_timeout", default="10s"): cv.positive_time_period_milliseconds,
     cv.Optional("report_grace", default="3s"): cv.positive_time_period_milliseconds,
     cv.Optional("usb_interval", default="60s"): cv.positive_time_period_milliseconds,
-    cv.Optional("stay_awake_on_usb", default=True): cv.boolean,
+    cv.Optional("stay_awake_on_usb", default=False): cv.boolean,
 }).extend(cv.COMPONENT_SCHEMA), cv.only_with_framework("esp-idf"))
 
 

@@ -7,7 +7,8 @@ substitutions:
   sleep_interval: 10min
   ha_timeout: 60s
   sample_timeout: 10s
-  stay_awake_on_usb: "true"
+  # Set true only for continuous USB logging or OTA maintenance.
+  stay_awake_on_usb: "false"
 
 esphome:
   name: ${name}

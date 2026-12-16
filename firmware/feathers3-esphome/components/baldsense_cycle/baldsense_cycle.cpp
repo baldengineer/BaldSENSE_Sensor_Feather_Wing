@@ -122,9 +122,7 @@ void BaldSenseCycle::loop() {
   }
   switch (report_.step(now, frozen_, ha_ready_(), awake_timeout_, report_grace_)) {
     case baldsense::ReportDecision::PUBLISH:
-      // Re-publish the frozen snapshot, including NaN for failed channels, after
-      // HA connects. Normal API batching sends it; keep the connection up for grace.
-      for (auto &r : readings_) r.sensor->publish_state(r.value);
+      baldsense::republish_snapshot(readings_);
       ESP_LOGI(TAG, "Published sample; allowing %ums for API delivery", report_grace_);
       break;
     case baldsense::ReportDecision::DELIVERED: finish_cycle_(true); break;

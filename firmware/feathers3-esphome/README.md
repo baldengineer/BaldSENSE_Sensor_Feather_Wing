@@ -18,10 +18,11 @@ The target has 16 MB flash and 8 MB **quad SPI PSRAM**, as specified by its
 | microSD detect switch | Card insertion indication |
 | ESPHome diagnostics | Wi-Fi signal, uptime, API connection, local time and restart button |
 
-On battery, the node wakes, powers the wing, collects a fresh sample and attempts
+On battery or USB, the node wakes, powers the wing, collects a fresh sample and attempts
 to report it to Home Assistant. If reporting times out, it appends the sample to
-the SD card before switching off the wing and entering deep sleep. USB power
-keeps it awake by default for live readings, commissioning and OTA updates.
+the SD card before switching off the wing and entering deep sleep. By default
+the node sleeps for 10 minutes between reports on either power source to limit
+heating of the wing.
 FeatherS3 onboard ambient-light and battery-monitor circuits are separate from
 the wing circuits used here.
 
@@ -49,6 +50,8 @@ holds and enables the wing before the I2C bus initializes. A blocking 10 ms
 startup settling delay completes before bus scanning or sensor setup. The battery
 enable drives the NPN/PNP divider switch high, waits 10 ms, samples, then drives
 low to turn it off. Both 10k/10k dividers multiply calibrated ADC volts by 2.
+The snapshot stores these corrected voltages for both SD and Home Assistant.
+Replaying it after a connection or reconnect must not run the filters again.
 GPIO17/18 use the ESP32-S3 ADC2 oneshot driver under ESP-IDF; confirm readings
 with Wi-Fi active during bench validation.
 
@@ -105,23 +108,25 @@ These images contain dummy credentials and are not deployable. `Upload` refuses
    services → Add integration → ESPHome** to enter the current IP and port `6053`.
    The discovered-device encryption dialog itself does not have an IP field.
 5. Later updates can use `-Action Upload -Device 192.168.1.123` over Wi-Fi.
+   The node must be awake when the upload starts. The wrapper compiles first;
+   press RESET as the upload begins to wake a sleeping node, or flash by USB.
 
 Serial logging uses the ESP32-S3 USB Serial/JTAG interface. The COM port can
 change after flashing. USB factory and OTA binaries are generated beneath
 `C:\Users\balde\tmp\baldsense-esphome\build\baldsense-feathers3\.pioenvs\baldsense-feathers3`.
 Use the wrapper to select the correct image automatically.
 
-## Battery cycle, USB operation and SD fallback
+## Reporting cycle, USB operation and SD fallback
 
 Timing and USB behavior are substitutions at the top of [baldsense.yaml](baldsense.yaml):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `sleep_interval` | `10min` | Sleep duration after each completed battery cycle; awake time is additional |
+| `sleep_interval` | `10min` | Sleep duration after each completed cycle on battery or USB; awake time is additional |
 | `ha_timeout` | `60s` | Reporting deadline measured from the start of the sample cycle |
 | `sample_timeout` | `10s` | Maximum wait for fresh sensor updates; failed channels become blank CSV fields |
-| `stay_awake_on_usb` | `"true"` | Stay awake when the wing USB divider detects power |
-| `sensor_interval` | `60s` | Cycle interval while USB keeps the node awake |
+| `stay_awake_on_usb` | `"false"` | Set to `"true"` to keep the node awake on USB for maintenance |
+| `sensor_interval` | `60s` | Polling interval while awake; also the report interval in USB maintenance mode |
 
 Each cycle explicitly requests sensor measurements, including a switched battery
 measurement. Slow or unavailable sensors cannot prevent the reporting deadline
@@ -165,13 +170,14 @@ boot releases those holds and reapplies the wing startup delay. Measure actual
 sleep current and the switched rail on hardware; compilation cannot establish
 leakage or power isolation. The RTC must retain backup power while the wing is off.
 
-USB presence uses 4.0/3.5 V hysteresis and is checked about once per second. USB
-mode continues periodic reports and SD fallback without powering the wing down.
-Removing USB starts a fresh cycle before sleeping. Inserting USB while already
-asleep is **not** a configured wake source: wait for the timer or press RESET.
-Set `stay_awake_on_usb: "false"` to test sleep with a USB power supply. An OTA
-transfer already in progress pauses the cycle; use USB awake mode for reliable
-updates. Serial monitor attachment is not required for any of these behaviors.
+USB presence uses 4.0/3.5 V hysteresis and is checked about once per second
+while awake. Plugging in USB is **not** a configured wake source. Wait for the
+timer or press RESET. An OTA transfer already in progress pauses the cycle.
+
+For continuous logging or repeated OTA updates, flash with
+`stay_awake_on_usb: "true"`. In this mode, USB power keeps the wing on between
+reports and removing USB starts a fresh cycle before sleep. Flash with the
+default setting again to resume sleeping on USB.
 
 ## Measurement and clock details
 
@@ -186,8 +192,15 @@ meaningful color temperature; those report unavailable. Changing ambient gain
 changes the illuminance scale. Gesture directions follow sensor orientation;
 their on-state lasts 250 ms so the API's 100 ms batching does not collapse the
 driver's immediate on/off pulse.
-RTC temperature is chip temperature for diagnostics, not the room-temperature
-measurement. Battery voltage is not a state-of-charge estimate.
+
+`Temperature` comes from the wing's SHT30 at `0x44`, not the FeatherS3.
+`RTC Temperature` is the DS3231's chip temperature, a separate diagnostic.
+Keeping the Feather awake can warm the wing even in open air. Leave the node
+beside a reference thermometer and compare after two or three sleep intervals
+on either power source, not immediately after flashing.
+Avoid a fixed offset that would also affect cool, battery-powered samples.
+
+Battery voltage is not a state-of-charge estimate.
 
 The local [RTC component](components/baldsense_ds3231/ds3231.cpp) uses the DS3231
 status register to reject a clock with its oscillator-stop flag set, supports
@@ -234,9 +247,9 @@ The [RTC driver tests](tests/test_rtc.cpp) compile the actual driver against
 small fake ESPHome/I2C interfaces to check oscillator-stop rejection, register
 write boundaries, alarm preservation, invalid time and bus-error recovery.
 Compilation does not establish electrical accuracy or on-device operation.
-The cycle tests cover reporting deadlines, reconnects, millis rollover, client-name
-filtering, missing values, CSV quoting, repeated appends, header mismatch and a
-previous incomplete row.
+The cycle tests cover reporting deadlines, reconnects, replay of filtered voltages,
+millis rollover, client-name filtering, missing values, CSV quoting, repeated
+appends, header mismatch and a previous incomplete row.
 After flashing:
 
 - Confirm 8 MB of quad PSRAM and I2C devices `0x39`, `0x44` and `0x68`, with no component errors.
@@ -247,15 +260,15 @@ After flashing:
 - Observe network-time synchronization, then power-cycle without network access
   while keeping the RTC backup supply connected. Confirm correct local time.
 - Verify Home Assistant entities, USB logs and a subsequent OTA update.
-- On battery, verify a report followed by GPIO11 LOW, low switched-wing voltage,
+- On both battery and USB, verify a report followed by GPIO11 LOW, low switched-wing voltage,
   reduced current, timer wake and successful sensor reinitialization.
 - With HA stopped (and separately with Wi-Fi unavailable), verify a CSV row after
   timeout, correct RTC timestamp and subsequent sleep. A connected log viewer
   alone must not suppress fallback.
 - Repeat without a card, with a full/unmountable card and with an invalid RTC;
   verify an explicit logging failure or `time_valid=0`, and no endless awake loop.
-- Verify USB keeps the node awake, removing USB starts a fresh battery cycle,
-  and a subsequent USB-powered OTA update works.
+- With the optional USB maintenance mode enabled, verify USB keeps the node
+  awake, removing USB starts a fresh cycle, and OTA works while awake.
 
 Battery-cycle, SD fallback and power isolation need bench validation before
 unattended battery operation.

@@ -4,8 +4,32 @@
 #include <iostream>
 #include <limits>
 
+// Model ESPHome's raw and post-filter entry points for a 2:1 voltage divider.
+struct DividerSensor {
+  float state{NAN};
+  void publish_state(float pin_volts) { internal_send_state_to_frontend(pin_volts * 2); }
+  void internal_send_state_to_frontend(float volts) { state = volts; }
+};
+
+void test_snapshot_replay() {
+  DividerSensor battery, usb, missing;
+  battery.publish_state(2.05f);
+  usb.publish_state(2.42f);
+  struct Reading { DividerSensor *sensor; float value; };
+  const Reading snapshot[] = {{&battery, battery.state}, {&usb, usb.state}, {&missing, NAN}};
+  for (int attempt = 0; attempt < 2; ++attempt) {  // First connection and reconnect.
+    usb.publish_state(0);  // A live poll must not replace the frozen value.
+    missing.publish_state(1);
+    baldsense::republish_snapshot(snapshot);
+    assert(battery.state == 4.10f);
+    assert(usb.state == 4.84f);
+    assert(std::isnan(missing.state));
+  }
+}
+
 int main() {
   using namespace baldsense;
+  test_snapshot_replay();
   assert(is_home_assistant("Home Assistant 2026.11.3"));
   assert(is_home_assistant("Home Assistant"));
   assert(!is_home_assistant("ESPHome Logs 2026.6.5"));

@@ -61,7 +61,7 @@ class BaldSenseCycle : public Component {
   uint32_t awake_timeout_{60000}, sample_timeout_{10000}, report_grace_{3000}, usb_interval_{60000};
   uint32_t started_{0}, last_poll_{0}, last_usb_check_{0};
   uint32_t sample_uptime_{0}, sample_epoch_{0};
-  bool stay_awake_on_usb_{true}, ota_active_{false};
+  bool stay_awake_on_usb_{false}, ota_active_{false};
   bool started_once_{false}, sampling_{false}, frozen_{false}, idle_{false}, sleeping_{false};
   bool usb_present_latched_{false};
 };
