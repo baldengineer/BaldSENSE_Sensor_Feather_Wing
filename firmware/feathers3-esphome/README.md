@@ -58,9 +58,12 @@ with Wi-Fi active during bench validation.
 ## Configure and build on Windows
 
 Use Python 3.11 or newer and PowerShell. ESPHome is pinned in
-[requirements.txt](requirements.txt). Run from this directory:
+[requirements.txt](requirements.txt). On a fresh checkout, create the local
+configuration from [baldsense.yaml.example](baldsense.yaml.example). Git ignores
+`baldsense.yaml` and `secrets.yaml`. Run from this directory:
 
 ```powershell
+Copy-Item baldsense.yaml.example baldsense.yaml
 Copy-Item secrets.yaml.example secrets.yaml
 # Edit secrets.yaml: Wi-Fi credentials, a base64 32-byte API key and OTA password.
 python -c "import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())"
@@ -70,7 +73,7 @@ python -c "import base64,secrets; print(base64.b64encode(secrets.token_bytes(32)
 ```
 
 Set the node name, friendly name, timezone and polling intervals in
-[baldsense.yaml](baldsense.yaml). Use a unique name for each node.
+`baldsense.yaml`. Use a unique name for each node.
 
 [build.ps1](build.ps1) creates an isolated Python environment, stages the source
 and secrets, and sets the ESPHome, PlatformIO, ESP-IDF, pip and temporary paths
@@ -80,7 +83,8 @@ running ESPHome directly in the repository. `-WorkRoot` overrides the location;
 the wrapper rejects paths inside Dropbox. Credentials also exist in the staged
 copy and firmware binary, so treat that temporary directory as private.
 
-To validate and compile without personal credentials:
+To validate and compile without personal credentials, create `baldsense.yaml`
+as above and skip the `secrets.yaml` step:
 
 ```powershell
 .\build.ps1 -Action Config -TestSecrets
@@ -118,7 +122,7 @@ Use the wrapper to select the correct image automatically.
 
 ## Reporting cycle, USB operation and SD fallback
 
-Timing and USB behavior are substitutions at the top of [baldsense.yaml](baldsense.yaml):
+Timing and USB behavior are substitutions at the top of `baldsense.yaml`:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

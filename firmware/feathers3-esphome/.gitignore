@@ -1,4 +1,7 @@
 secrets.yaml
+/baldsense.yaml
+/docs/
+/nodes/
 .esphome/
 __pycache__/
 *.pyc
